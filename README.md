@@ -1,2 +1,19 @@
-# Devops_terraform
-my Iac repo, for Devops infrastructure for AI App 
+# Devops_terraform V3
+
+## Architecture
+One independent Jenkins EC2 and shared ECR/S3 state backend; dev/prod workspaces each own a VPC, EKS managed nodes, private OpenSearch Serverless collection, document bucket, Pod Identity, private DNS zone, ACM certificate and CloudWatch. VPC and EKS use versioned upstream modules; document storage uses a local module. The app pipeline owns the DNS alias after ALB creation. No AWS deployment has been tested.
+
+## Prerequisites and bootstrap
+Use us-east-1, Terraform >=1.10, AWS CLI credentials with approved provisioning permissions, an existing management subnet with outbound internet and security group (no public Jenkins port), and an EC2 instance profile for Jenkins. Configure SSM access and use port forwarding for Jenkins. The management network must reach the EKS public API through an allowed fixed egress CIDR. The internal application ALB requires separate private network connectivity (VPN, peering or access host) and DNS resolution; this repository does not create a VPN. Use a registered domain with an existing public Route 53 hosted zone for ACM validation.
+
+From bootstrap/ run terraform init, terraform plan with values for state_bucket, jenkins_subnet_id, jenkins_security_group_id, jenkins_instance_profile, then review and apply. Save bootstrap state securely and separately. If Jenkins/ECR/state already exist, reuse or import them rather than creating duplicates. Check /var/log/cloud-init-output.log and verify terraform, aws, kubectl, helm, docker and Jenkins installation. Jenkins installer downloads upstream packages; verify versions and signing keys before use. AWS CLI is normally present on AL2023; install it if absent.
+
+## Jenkins and infrastructure
+Configure Pipeline, Git and Credentials Binding plugins; create Pipeline from SCM pointing to Jenkinsfile. Create secret-file credential terraform-backend from backend.hcl.example with actual bucket. Set dev/prod tfvars: admin_cidrs (Jenkins egress), domain, public_zone_id, model_arns (actual Bedrock model or inference profile and required underlying model ARNs). Never use default workspace. Jenkins needs S3 state/lock access, Terraform provisioning permissions, ECR push, EKS access, Pod Identity association permissions and Route53 alias permissions; restrict these using your account policies. Do not use permanent access keys in source.
+
+Create two controller IAM roles (ALB controller and Cluster Autoscaler) with pods.eks.amazonaws.com trust, sts:AssumeRole and sts:TagSession, and their official least-privilege policies. See https://docs.aws.amazon.com/eks/latest/userguide/lbc-helm.html and https://docs.aws.amazon.com/eks/latest/best-practices/cas.html . Supply their ARNs to Pipeline 1. Controller charts are fetched from upstream at execution; pin compatible chart versions after testing. Pipeline 1 applies Terraform then installs controllers and archives infrastructure.json. CloudWatch observability uses the EKS add-on and worker role policy. Review the actual plan before approval.
+
+Manual CLI equivalent: terraform init -backend-config=backend.hcl; terraform workspace select dev (or new dev); terraform validate; terraform plan -var-file=environments/dev.tfvars -out=tfplan; terraform apply tfplan. Run scripts/addons.sh with ENVIRONMENT, AWS_REGION, ALB_ROLE_ARN, AUTOSCALER_ROLE_ARN set. Use terraform output -json to get application parameters. Repeat for prod only after DEV passes.
+
+## Operations
+Verify kubectl get nodes; kubectl -n kube-system get pods; kubectl top nodes; check CloudWatch log groups and ALB target health. If AOSS returns 403 verify Pod Identity, IAM and data policy and private endpoint DNS. If ACM waits, verify public DNS delegation. For teardown remove application Helm release and its DNS alias before destroying environment infrastructure; empty document bucket deliberately if needed. Never destroy shared bootstrap for an environment teardown. OpenSearch/EKS/NAT/ALB incur charges even when idle. Terraform/Helm validation and live integration remain pending; no claim of production readiness.
